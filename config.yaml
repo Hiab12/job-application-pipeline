@@ -16,6 +16,9 @@ scoring:
   min_score: 6              # offers scoring below this (out of 10) are skipped
   review_min_score: 5       # partial description scoring between 5 and 6: status "To review"
 
+documents:
+  formats: ["pdf"]          # add "docx" for an editable Word copy: ["pdf", "docx"]
+
 llm:
   analysis_model: "claude-haiku-5-5"   # cheap model: scores every new offer
   writer_model: "claude-sonnet-5-5"    # stronger model: writes CV + letter for matches only

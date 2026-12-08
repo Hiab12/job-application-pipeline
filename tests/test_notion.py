@@ -72,7 +72,7 @@ def client(api: FakeNotion) -> NotionClient:
 
 
 def docs(tmp_path: Path) -> GeneratedDocuments:
-    cv, letter = tmp_path / "CV_Alex.docx", tmp_path / "Lettre_Alex.docx"
+    cv, letter = tmp_path / "CV_Alex.pdf", tmp_path / "Lettre_Alex.pdf"
     cv.write_bytes(b"cv bytes")
     letter.write_bytes(b"letter bytes")
     return GeneratedDocuments(folder=tmp_path, cv_path=cv, cover_letter_path=letter)
@@ -156,10 +156,9 @@ def test_record_match_uploads_documents_and_attaches_them(api, client, tmp_path)
     url = tracker.record(offer, today=date(2026, 11, 6))
 
     assert url == "https://notion.so/page-1"
-    assert [b["filename"] for b in api.bodies("POST", "/file_uploads")] == [
-        "CV_Alex.docx",
-        "Lettre_Alex.docx",
-    ]
+    uploads = api.bodies("POST", "/file_uploads")
+    assert [b["filename"] for b in uploads] == ["CV_Alex.pdf", "Lettre_Alex.pdf"]
+    assert {b["content_type"] for b in uploads} == {"application/pdf"}
     page = api.bodies("POST", "/pages")[0]
     assert page["parent"] == {"type": "data_source_id", "data_source_id": DS_ID}
     props = page["properties"]

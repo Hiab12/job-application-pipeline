@@ -109,13 +109,18 @@ below `scoring.min_score` are skipped.
 ## Tailored documents
 
 For each match, a stronger model writes a one-page CV and a cover letter in the offer's
-language (French or English), saved in one folder per offer:
+language (French or English), saved as PDF in one folder per offer:
 
 ```
 output/2026-11-06_hachette-livre_ingenieur-ia-generative/
-├── CV_Hiba_El_Harrab.docx
-└── Lettre_de_motivation_Hiba_El_Harrab.docx
+├── CV_Hiba_El_Harrab.pdf
+└── Lettre_de_motivation_Hiba_El_Harrab.pdf
 ```
+
+PDFs are generated directly with ReportLab (pure Python), so no Word or LibreOffice is
+needed and the output is identical on Windows and on GitHub Actions. If a CV overflows, the
+whole layout is scaled down step by step until it fits on one A4 page. Editable Word copies
+can be added with `documents.formats: ["pdf", "docx"]` in `config.yaml`.
 
 Claude writes the *content*; the code keeps control of the *facts*:
 - Entries are referenced by their id in the master CV, so job titles, companies, dates,
@@ -123,7 +128,7 @@ Claude writes the *content*; the code keeps control of the *facts*:
   An unknown id rejects the whole answer.
 - Skills are checked against the CV; any skill not found in it is dropped and logged.
 - The gaps found during analysis are passed to the writer as "never claim these".
-- Layout is fixed in code (`documents/`), so every CV fits on one A4 page with the same style.
+- Layout is fixed in code (`documents/`), so every CV has the same style.
 
 ## Notion tracker
 
@@ -160,7 +165,7 @@ src/jobpipeline/
 ├── __main__.py       # CLI entry point
 ├── config.py         # config.yaml + .env loading and validation
 ├── cv.py             # master CV schema, validation and text rendering
-├── documents/        # Word rendering: one-page CV, cover letter, file naming
+├── documents/        # PDF (ReportLab) and Word rendering, one-page fit, file naming
 ├── errors.py         # exception hierarchy
 ├── http.py           # shared HTTP client + retry policy (429, 5xx, network errors)
 ├── llm/

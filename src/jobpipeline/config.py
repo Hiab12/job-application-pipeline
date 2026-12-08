@@ -70,6 +70,18 @@ class ScoringConfig(_StrictModel):
         return self
 
 
+class DocumentsConfig(_StrictModel):
+    # File formats to generate, the first one being the one uploaded to Notion.
+    formats: list[Literal["pdf", "docx"]] = Field(default=["pdf"], min_length=1)
+
+    @field_validator("formats")
+    @classmethod
+    def _unique(cls, formats: list[str]) -> list[str]:
+        if len(set(formats)) != len(formats):
+            raise ValueError("each format can only be listed once")
+        return formats
+
+
 class LLMConfig(_StrictModel):
     analysis_model: str = "claude-haiku-5-5"
     writer_model: str = "claude-sonnet-5-5"
@@ -105,6 +117,7 @@ class AppConfig(_StrictModel):
 
     search: SearchConfig
     scoring: ScoringConfig = ScoringConfig()
+    documents: DocumentsConfig = DocumentsConfig()
     llm: LLMConfig = LLMConfig()
     paths: PathsConfig = PathsConfig()
     logging: LoggingConfig = LoggingConfig()

@@ -205,7 +205,10 @@ class Pipeline:
         cv = load_master_cv(config.paths.master_cv)
         self._analyzer = self._analyzer or OfferAnalyzer(client, cv, config.llm.analysis_model)
         self._generator = self._generator or DocumentGenerator(
-            DocumentWriter(client, cv, config.llm.writer_model), cv, config.paths.output_dir
+            DocumentWriter(client, cv, config.llm.writer_model),
+            cv,
+            config.paths.output_dir,
+            config.documents.formats,
         )
 
     def _connect_tracker(self, http) -> Tracker | None:

@@ -182,11 +182,16 @@ class ApplicationContent(BaseModel):
 
 
 class GeneratedDocuments(BaseModel):
-    """Paths of the documents generated for one offer."""
+    """Paths of the documents generated for one offer.
+
+    ``cv_path`` and ``cover_letter_path`` are in the first configured format (the one
+    uploaded to Notion); copies in other formats are listed in ``other_files``.
+    """
 
     folder: Path
     cv_path: Path
     cover_letter_path: Path
+    other_files: list[Path] = []
 
 
 class ScoredOffer(BaseModel):

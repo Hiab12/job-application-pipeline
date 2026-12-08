@@ -18,7 +18,10 @@ from jobpipeline.notion.client import NotionClient, extract_notion_id
 logger = logging.getLogger(__name__)
 
 DATABASE_TITLE = "Candidatures"
-DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+MIME_TYPES = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
 MAX_TEXT = 2000  # Notion's limit per rich text object
 
 STATUS_COLORS = {
@@ -118,7 +121,7 @@ class NotionTracker:
                 ("CV", scored.documents.cv_path),
                 ("Cover letter", scored.documents.cover_letter_path),
             ):
-                upload_id = self._client.upload_file(path, DOCX_MIME)
+                upload_id = self._client.upload_file(path, MIME_TYPES[path.suffix.lower()])
                 files[column] = [
                     {"type": "file_upload", "file_upload": {"id": upload_id}, "name": path.name}
                 ]
