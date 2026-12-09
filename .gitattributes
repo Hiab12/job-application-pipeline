@@ -1,0 +1,10 @@
+# Store every text file with LF line endings in the repository, whatever the OS.
+# Removes the "LF will be replaced by CRLF" warnings on Windows and keeps CI (Linux)
+# and local runs identical.
+* text=auto eol=lf
+
+# Binary files: never touch them.
+*.pdf binary
+*.docx binary
+*.png binary
+*.jpg binary

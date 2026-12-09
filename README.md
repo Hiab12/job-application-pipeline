@@ -1,5 +1,9 @@
 # Job Application Pipeline
 
+[![CI](https://github.com/Hiab12/job-application-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/Hiab12/job-application-pipeline/actions/workflows/ci.yml)
+![Python 3.11 | 3.12 | 3.13](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)
+![Coverage 95%](https://img.shields.io/badge/coverage-95%25-brightgreen)
+
 An automated assistant for job hunting. Every few hours it fetches new job offers
 from Adzuna, uses Claude to score how well each one matches my
 CV, writes a tailored one-page CV and cover letter for the good matches, and logs
@@ -35,7 +39,7 @@ longer open to individual use. The implementation remains in the Git history.
 | 7 | Notion integration | ✅ |
 | 8 | Deduplication | ✅ |
 | 9 | Pipeline orchestration (error isolation, run summary) | ✅ |
-| 10 | Tests and CI | ⏳ |
+| 10 | Tests and CI (GitHub Actions, 3 Python versions + Windows) | ✅ |
 | 11 | Scheduled runs on GitHub Actions | ⏳ |
 
 ## Quick start
@@ -218,15 +222,38 @@ src/jobpipeline/
     ├── base.py            # JobSource interface + shared per-keyword loop
     └── adzuna.py          # Adzuna API (pagination, HTML cleanup)
 tests/                # pytest suite, external APIs simulated with httpx.MockTransport
+.github/workflows/    # ci.yml: lint + tests on every push
 ```
 
 ## Development
 
 ```bash
-pytest           # run the tests
-ruff check .     # lint
-ruff format .    # format
+pytest                       # run the tests
+pytest --cov=jobpipeline     # with coverage
+ruff check .                 # lint
+ruff format .                # format
 ```
+
+### Testing approach
+
+The suite (about 190 tests, 95% coverage, under 3 seconds) never touches the network and
+needs no API key:
+
+- **External APIs are simulated.** Adzuna and Notion run against `httpx.MockTransport`
+  fakes that reproduce their real responses, pagination and error codes. Claude is
+  replaced by a fake SDK client, so prompts, schemas and error handling are tested without
+  any call.
+- **Real files are rendered.** PDF and Word documents are generated in temporary folders and
+  checked: content, file names, and that the CV and letter fit on one page.
+- **Personal data stays out.** Tests use `data/master_cv.example.yaml` (a fictional
+  person), never the real CV.
+
+### Continuous integration
+
+Every push and pull request runs `.github/workflows/ci.yml`: lint (ruff), formatting check,
+and the full test suite with coverage, on Python 3.11, 3.12 and 3.13 (Linux) and on Windows.
+`.gitattributes` stores every text file with LF line endings, so Windows and Linux see
+identical files.
 
 ## Design choices
 
