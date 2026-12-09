@@ -14,6 +14,7 @@ from jobpipeline.models import (
     ApplicationStatus,
     GeneratedDocuments,
     JobOffer,
+    KnownOffers,
     OfferAnalysis,
     OfferSource,
     ScoredOffer,
@@ -26,7 +27,7 @@ def offer(source_id: str, day: int = 1) -> JobOffer:
     return JobOffer(
         source=OfferSource.ADZUNA,
         source_id=source_id,
-        title="Data Scientist",
+        title=f"Data Scientist {source_id}",  # distinct fingerprint per offer
         company="Acme",
         url=f"https://example.com/{source_id}",
         published_at=datetime(2026, 11, day),
@@ -141,10 +142,19 @@ class FakeGenerator:
 
 
 class FakeTracker:
-    def __init__(self, fail_connect: bool = False, fail_for: set[str] | None = None) -> None:
+    def __init__(
+        self,
+        fail_connect: bool = False,
+        fail_for: set[str] | None = None,
+        known: KnownOffers | None = None,
+    ) -> None:
         self.fail_connect = fail_connect
         self.fail_for = fail_for or set()
+        self.known = known or KnownOffers()
         self.recorded: list[tuple[str, ApplicationStatus]] = []
+
+    def known_offers(self) -> KnownOffers:
+        return self.known
 
     def connect(self) -> None:
         if self.fail_connect:
@@ -289,3 +299,77 @@ def test_without_notion_keys_results_stay_local(write_config):
     summary = run_with(write_config, [offer("A")], FakeAnalyzer({"A": 8.0}))
     assert summary.generated == 1
     assert summary.in_notion == 0
+
+
+# --------------------------------------------------------------------- dedup
+
+
+def test_offers_already_in_notion_are_not_analyzed_again(write_config):
+    known = KnownOffers(uids={"adzuna:A"})
+    analyzer = FakeAnalyzer({"B": 7.0})
+    tracker = FakeTracker(known=known)
+    summary = run_with(write_config, [offer("A", 2), offer("B", 1)], analyzer, tracker=tracker)
+
+    assert analyzer.analyzed == ["B"]
+    assert (summary.fetched, summary.already_seen, summary.new) == (2, 1, 1)
+    assert [r[0] for r in tracker.recorded] == ["B"]
+
+
+def test_reposted_offer_with_a_new_id_is_recognised_by_fingerprint(write_config):
+    reposted = offer("NEW", 2).model_copy(update={"title": "Data Scientist A (H/F)"})
+    known = KnownOffers(fingerprints={"acme|data scientist a"})
+    analyzer = FakeAnalyzer({})
+    summary = run_with(write_config, [reposted], analyzer, tracker=FakeTracker(known=known))
+    assert analyzer.analyzed == []
+    assert summary.already_seen == 1
+
+
+def test_duplicates_within_one_run_keep_the_newest_copy(write_config):
+    newest = offer("X1", 5).model_copy(update={"title": "ML Engineer"})
+    older = offer("X2", 1).model_copy(update={"title": "ML Engineer F/H"})
+    analyzer = FakeAnalyzer({"X1": 7.0})
+    summary = run_with(write_config, [older, newest], analyzer, tracker=FakeTracker())
+
+    assert analyzer.analyzed == ["X1"]
+    assert summary.new == 1
+
+
+def test_offers_without_company_are_deduplicated_by_id_only(write_config):
+    a = offer("A", 2).model_copy(update={"company": None, "title": "Data Scientist"})
+    b = offer("B", 1).model_copy(update={"company": None, "title": "Data Scientist"})
+    analyzer = FakeAnalyzer({"A": 3.0, "B": 3.0})
+    run_with(write_config, [a, b], analyzer, tracker=FakeTracker())
+    assert analyzer.analyzed == ["A", "B"]
+
+
+def test_limit_applies_to_new_offers_only(write_config):
+    known = KnownOffers(uids={"adzuna:A", "adzuna:B"})
+    analyzer = FakeAnalyzer({"C": 7.0, "D": 7.0})
+    offers = [offer("A", 4), offer("B", 3), offer("C", 2), offer("D", 1)]
+    run_with(write_config, offers, analyzer, tracker=FakeTracker(known=known), limit=1)
+    assert analyzer.analyzed == ["C"]
+
+
+def test_dry_run_lists_only_new_offers_and_writes_nothing(write_config, caplog):
+    tracker = FakeTracker(known=KnownOffers(uids={"adzuna:A"}))
+    with caplog.at_level("INFO"):
+        summary = run_with(
+            write_config,
+            [offer("A", 2), offer("B", 1)],
+            FakeAnalyzer({}),
+            tracker=tracker,
+            dry_run=True,
+        )
+    listed = [r.getMessage() for r in caplog.records if "example.com" in r.getMessage()]
+    assert len(listed) == 1 and "example.com/B" in listed[0]
+    assert tracker.recorded == []
+    assert summary.new == 1
+
+
+def test_nothing_new_means_no_claude_call(write_config, caplog):
+    analyzer = FakeAnalyzer({})
+    tracker = FakeTracker(known=KnownOffers(uids={"adzuna:A"}))
+    with caplog.at_level("INFO"):
+        run_with(write_config, [offer("A")], analyzer, tracker=tracker)
+    assert analyzer.analyzed == []
+    assert any("No new offer" in r.getMessage() for r in caplog.records)

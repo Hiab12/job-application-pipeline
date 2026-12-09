@@ -75,6 +75,26 @@ class NotionClient:
     def get_data_source(self, data_source_id: str) -> dict[str, Any]:
         return self._request("GET", f"/data_sources/{data_source_id}")
 
+    def query_data_source(
+        self, data_source_id: str, properties: list[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """Return every page of a data source, following pagination.
+
+        Archived pages are included: an offer the user archived was still processed.
+        ``properties`` limits each page to those properties, which keeps responses small.
+        """
+        pages: list[dict[str, Any]] = []
+        body: dict[str, Any] = {"page_size": 100, "archive_status": "all", "result_type": "page"}
+        params = {"filter_properties": properties} if properties else None
+        while True:
+            result = self._request(
+                "POST", f"/data_sources/{data_source_id}/query", params=params, json=body
+            )
+            pages.extend(result.get("results", []))
+            if not result.get("has_more") or not result.get("next_cursor"):
+                return pages
+            body["start_cursor"] = result["next_cursor"]
+
     # ------------------------------------------------------------------- pages
 
     def create_page(

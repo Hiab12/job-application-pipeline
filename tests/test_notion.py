@@ -29,6 +29,7 @@ class FakeNotion:
         self.properties = {name: {"type": next(iter(d))} for name, d in SCHEMA.items()}
         self.fail_pages = False
         self.uploads = 0
+        self.rows: list[dict] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -41,6 +42,19 @@ class FakeNotion:
             return httpx.Response(200, json={"id": DB_ID, "data_sources": [{"id": DS_ID}]})
         if request.method == "GET" and path == f"/data_sources/{DS_ID}":
             return httpx.Response(200, json={"properties": self.properties})
+        if request.method == "POST" and path == f"/data_sources/{DS_ID}/query":
+            body = json.loads(request.content)
+            start = int(body.get("start_cursor") or 0)
+            batch = self.rows[start : start + 2]  # 2 rows per page to exercise pagination
+            more = start + 2 < len(self.rows)
+            return httpx.Response(
+                200,
+                json={
+                    "results": batch,
+                    "has_more": more,
+                    "next_cursor": str(start + 2) if more else None,
+                },
+            )
         if request.method == "POST" and path == "/file_uploads":
             self.uploads += 1
             return httpx.Response(200, json={"id": f"upload-{self.uploads}"})
@@ -198,3 +212,47 @@ def test_properties_cover_the_schema_and_truncate_long_text():
     assert props.keys() == SCHEMA.keys()
     assert len(props["Why"]["rich_text"][0]["text"]["content"]) == MAX_TEXT
     assert props["Offer ID"]["rich_text"][0]["text"]["content"] == "adzuna:1"
+
+
+# ------------------------------------------------------------------ dedup
+
+
+def row(uid: str | None, company: str | None, role: str) -> dict:
+    def rich(text):
+        return [{"plain_text": text}] if text else []
+
+    return {
+        "properties": {
+            "Offer ID": {"rich_text": rich(uid)},
+            "Company": {"rich_text": rich(company)},
+            "Role": {"title": rich(role)},
+        }
+    }
+
+
+def test_known_offers_reads_every_page_of_the_database(api, client):
+    api.rows = [
+        row("adzuna:1", "Capgemini France SAS", "Data Scientist (H/F)"),
+        row("adzuna:2", None, "Anonymous role"),
+        row("adzuna:3", "Thales", "ML Engineer"),
+        row(None, "Typed by hand", "Some job"),
+        row("adzuna:5", "Talan", "Consultant IA"),
+    ]
+    tracker = NotionTracker(client, DB_ID)
+    tracker.connect()
+
+    known = tracker.known_offers()
+
+    assert known.uids == {"adzuna:1", "adzuna:2", "adzuna:3", "adzuna:5"}
+    assert "capgemini|data scientist" in known.fingerprints
+    assert "typed by hand|some job" in known.fingerprints
+    assert len(known.fingerprints) == 4  # the anonymous row has no fingerprint
+    queries = [r for r in api.requests if r.url.path.endswith("/query")]
+    assert len(queries) == 3  # 5 rows, 2 per page
+    assert queries[0].url.params.get_list("filter_properties") == ["Offer ID", "Company", "Role"]
+    assert json.loads(queries[0].content)["archive_status"] == "all"
+
+
+def test_known_offers_requires_connect(client):
+    with pytest.raises(NotionError, match="connect"):
+        NotionTracker(client, DB_ID).known_offers()

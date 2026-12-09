@@ -33,8 +33,8 @@ longer open to individual use. The implementation remains in the Git history.
 | 5 | Offer analysis and scoring | ✅ |
 | 6 | CV and cover letter generation | ✅ |
 | 7 | Notion integration | ✅ |
-| 8 | Deduplication | ⏳ |
-| 9 | Pipeline orchestration | ⏳ |
+| 8 | Deduplication | ✅ |
+| 9 | Pipeline orchestration (error isolation, run summary) | ✅ |
 | 10 | Tests and CI | ⏳ |
 | 11 | Scheduled runs on GitHub Actions | ⏳ |
 
@@ -147,6 +147,25 @@ Setup, once:
 At the start of each run, the pipeline checks the database's columns, so a Notion problem
 stops the run before any paid Claude call. The client targets Notion API version
 `2026-03-11` (databases with data sources, direct file uploads).
+
+## Deduplication
+
+Each run only pays for offers it has never seen. Before any Claude call, the pipeline reads
+the Notion database (paginated, archived rows included) and skips an offer when:
+
+- its **id** is already there (`adzuna:5955709584`), i.e. it was processed in an earlier run;
+- its **fingerprint** (normalised company + title, e.g. `capgemini|data scientist`) is
+  already there, which catches the same job reposted under a new id;
+- the same fingerprint appeared earlier in the current run (the same ad found by two
+  keywords). Offers are sorted newest first, so the newest copy is kept.
+
+Offers without a company name are matched by id only, since their titles alone would
+collide. Fingerprints are rebuilt from the Company and Role columns, so no extra column is
+needed. An offer whose analysis failed has no row, so it is simply retried next run.
+Each offer is therefore scored exactly once, and the run summary reports
+`fetched`, `already_seen` and `new`.
+
+Without Notion keys there is no memory between runs, and every fetched offer counts as new.
 
 ## Master CV
 

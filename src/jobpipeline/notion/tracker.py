@@ -12,7 +12,7 @@ from datetime import date
 from typing import Any
 
 from jobpipeline.errors import NotionError
-from jobpipeline.models import ApplicationStatus, ScoredOffer
+from jobpipeline.models import ApplicationStatus, KnownOffers, ScoredOffer, offer_fingerprint
 from jobpipeline.notion.client import NotionClient, extract_notion_id
 
 logger = logging.getLogger(__name__)
@@ -106,6 +106,35 @@ class NotionTracker:
             )
         logger.info("Notion: connected to the tracker database")
 
+    def known_offers(self) -> KnownOffers:
+        """IDs and fingerprints of every offer already in the database.
+
+        Fingerprints are rebuilt from the Company and Role columns, so rows created before
+        deduplication existed are recognised too.
+
+        Raises:
+            NotionError: if the database couldn't be read.
+        """
+        if self._data_source_id is None:
+            raise NotionError("NotionTracker.connect() must be called first")
+        pages = self._client.query_data_source(
+            self._data_source_id, ["Offer ID", "Company", "Role"]
+        )
+        known = KnownOffers()
+        for page in pages:
+            props = page.get("properties", {})
+            uid = _plain_text(props.get("Offer ID", {}).get("rich_text"))
+            if uid:
+                known.uids.add(uid)
+            fingerprint = offer_fingerprint(
+                _plain_text(props.get("Company", {}).get("rich_text")),
+                _plain_text(props.get("Role", {}).get("title")),
+            )
+            if fingerprint:
+                known.fingerprints.add(fingerprint)
+        logger.info("Notion: %d offers already processed", len(pages))
+        return known
+
     def record(self, scored: ScoredOffer, today: date | None = None) -> str:
         """Create the row for one offer (uploading its documents if any). Returns its URL.
 
@@ -135,6 +164,10 @@ class NotionTracker:
 
 
 # ----------------------------------------------------------------- formatting
+
+
+def _plain_text(rich_text: list[dict[str, Any]] | None) -> str:
+    return "".join(part.get("plain_text", "") for part in rich_text or []).strip()
 
 
 def _text(value: str | None) -> list[dict[str, Any]]:

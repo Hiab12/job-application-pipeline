@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -70,6 +71,38 @@ def normalize_company(company: str) -> str:
     return " ".join(kept or tokens)
 
 
+def offer_fingerprint(company: str | None, title: str | None) -> str | None:
+    """'Capgemini France SAS' + 'Data Scientist (H/F)' -> 'capgemini|data scientist'.
+
+    ``None`` when the company or title is unknown: anonymous offers would otherwise all
+    collide on the title alone, so they are deduplicated by uid only.
+    """
+    if not company or not title:
+        return None
+    company_key, title_key = normalize_company(company), normalize_title(title)
+    if not company_key or not title_key:
+        return None
+    return f"{company_key}|{title_key}"
+
+
+@dataclass
+class KnownOffers:
+    """What was already processed, used to skip offers seen in earlier runs."""
+
+    uids: set[str] = field(default_factory=set)
+    fingerprints: set[str] = field(default_factory=set)
+
+    def contains(self, offer: JobOffer) -> bool:
+        return offer.uid in self.uids or (
+            offer.fingerprint is not None and offer.fingerprint in self.fingerprints
+        )
+
+    def add(self, offer: JobOffer) -> None:
+        self.uids.add(offer.uid)
+        if offer.fingerprint:
+            self.fingerprints.add(offer.fingerprint)
+
+
 class JobOffer(BaseModel):
     """A job offer, normalized across sources."""
 
@@ -98,9 +131,7 @@ class JobOffer(BaseModel):
         Returns ``None`` when the company is unknown: anonymous offers would otherwise
         all collide on the title alone, so they are deduplicated by ``uid`` only.
         """
-        if not self.company or not normalize_company(self.company):
-            return None
-        return f"{normalize_company(self.company)}|{normalize_title(self.title)}"
+        return offer_fingerprint(self.company, self.title)
 
 
 class OfferAnalysis(BaseModel):

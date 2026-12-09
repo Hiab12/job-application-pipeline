@@ -37,6 +37,7 @@ from jobpipeline.models import (
     ApplicationStatus,
     GeneratedDocuments,
     JobOffer,
+    KnownOffers,
     OfferAnalysis,
     ScoredOffer,
 )
@@ -60,6 +61,8 @@ class Generator(Protocol):
 class Tracker(Protocol):
     def connect(self) -> None: ...
 
+    def known_offers(self) -> KnownOffers: ...
+
     def record(self, scored: ScoredOffer) -> str: ...
 
 
@@ -68,6 +71,7 @@ class RunSummary:
     """Counters and results reported at the end of every run."""
 
     fetched: int = 0
+    already_seen: int = 0
     new: int = 0
     analyzed: int = 0
     matched: int = 0
@@ -88,10 +92,11 @@ class RunSummary:
 
     def log(self) -> None:
         logger.info(
-            "Run finished in %.1fs | fetched=%d new=%d analyzed=%d matched=%d to_review=%d "
-            "generated=%d in_notion=%d errors=%d",
+            "Run finished in %.1fs | fetched=%d already_seen=%d new=%d analyzed=%d matched=%d "
+            "to_review=%d generated=%d in_notion=%d errors=%d",
             self.duration_s,
             self.fetched,
+            self.already_seen,
             self.new,
             self.analyzed,
             self.matched,
@@ -160,21 +165,24 @@ class Pipeline:
 
         with ExitStack() as stack:
             http = None
-            if self._sources is None or (self._tracker is None and not dry_run):
+            if self._sources is None or self._tracker is None:
                 http = stack.enter_context(build_http_client())
             sources = (
                 self._sources if self._sources is not None else build_sources(self.settings, http)
             )
             offers = self._fetch_offers(sources, summary)
-
             summary.fetched = len(offers)
-            summary.new = len(offers)  # until deduplication (step 8), every offer is new
-            selected = offers[:limit] if limit else offers
+
+            # Notion is the memory of past runs. Connecting first also means a Notion
+            # problem stops the run before any Claude cost. Read-only in a dry run.
+            tracker = self._connect_tracker(http) if offers else None
+            known = tracker.known_offers() if tracker else KnownOffers()
+            new_offers = self._keep_new(offers, known, summary)
+            selected = new_offers[:limit] if limit else new_offers
 
             if dry_run:
                 self._log_offers(selected)
             elif selected:
-                tracker = self._connect_tracker(http)  # fails fast, before any Claude cost
                 self._build_llm_stages()
                 try:
                     self._analyze_offers(selected, summary)
@@ -184,7 +192,8 @@ class Pipeline:
                 if tracker:
                     self._record_in_notion(tracker, summary)
                 self._log_results(summary)
-                # Step 8 (deduplication) plugs in here.
+            else:
+                logger.info("No new offer since the last run")
 
         summary.duration_s = time.perf_counter() - start
         summary.log()
@@ -244,6 +253,32 @@ class Pipeline:
             key=lambda o: o.published_at.timestamp() if o.published_at else 0.0,
             reverse=True,
         )
+
+    # ------------------------------------------------------------------ dedup
+
+    @staticmethod
+    def _keep_new(
+        offers: list[JobOffer], known: KnownOffers, summary: RunSummary
+    ) -> list[JobOffer]:
+        """Drop offers processed in earlier runs, and repeats within this run.
+
+        An offer is a repeat if its uid is known, or if another offer with the same
+        company + title was seen (a reposted ad, or the same job found by two keywords
+        under different ids). Offers arrive newest first, so the newest copy is kept.
+        """
+        seen = KnownOffers(uids=set(known.uids), fingerprints=set(known.fingerprints))
+        new: list[JobOffer] = []
+        for offer in offers:
+            if seen.contains(offer):
+                continue
+            seen.add(offer)
+            new.append(offer)
+        summary.new = len(new)
+        summary.already_seen = len(offers) - len(new)
+        logger.info(
+            "%d new offers (%d already processed or duplicated)", summary.new, summary.already_seen
+        )
+        return new
 
     # ---------------------------------------------------------------- analyze
 
