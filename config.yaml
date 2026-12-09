@@ -53,6 +53,7 @@ llm:
   analysis_model: "claude-haiku-5-5"   # cheap model: scores every new offer
   writer_model: "claude-sonnet-5-5"    # stronger model: writes CV + letter for matches only
   max_retries: 3
+  concurrency: 4                       # offers processed at the same time
 
 paths:                      # relative paths are resolved against this file's folder
   master_cv: "data/master_cv.yaml"

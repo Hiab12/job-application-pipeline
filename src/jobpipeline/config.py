@@ -104,6 +104,9 @@ class LLMConfig(_StrictModel):
     analysis_model: str = "claude-haiku-5-5"
     writer_model: str = "claude-sonnet-5-5"
     max_retries: int = Field(default=3, ge=0, le=10)
+    # Offers processed at the same time. Higher is faster, but may hit the API's rate
+    # limits on new accounts (the client then waits and retries).
+    concurrency: int = Field(default=4, ge=1, le=10)
 
 
 class PathsConfig(_StrictModel):

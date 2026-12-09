@@ -5,6 +5,10 @@ Each stage is isolated: one failing source or offer is logged and counted, and t
 continues with the rest. Only errors that would fail every call (a rejected API key,
 no credit) stop the run.
 
+New offers are processed in parallel (``llm.concurrency`` at a time). Each offer goes
+through analysis -> documents -> Notion on its own, so its row is saved as soon as it is
+ready: an interrupted run keeps everything already processed.
+
 Decision after analysis, with the thresholds from config.yaml:
 
     score >= min_score                                -> documents, "Ready to apply"
@@ -15,7 +19,9 @@ Decision after analysis, with the thresholds from config.yaml:
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -112,6 +118,23 @@ class RunSummary:
             logger.warning("Error during run: %s", message)
 
 
+@dataclass
+class _Outcome:
+    """What happened to one offer in a worker thread."""
+
+    offer: JobOffer
+    scored: ScoredOffer | None = None
+    errors: list[str] = field(default_factory=list)
+
+
+_LABELS = {
+    ApplicationStatus.READY: "MATCH ",
+    ApplicationStatus.ERROR: "MATCH!",
+    ApplicationStatus.TO_REVIEW: "REVIEW",
+    ApplicationStatus.SKIPPED: "skip  ",
+}
+
+
 def decide_status(analysis: OfferAnalysis, scoring: ScoringConfig) -> ApplicationStatus:
     """Status before document generation (a match becomes READY once its documents exist)."""
     if analysis.score >= scoring.min_score:
@@ -131,6 +154,8 @@ class Pipeline:
         analyzer: Analyzer | None = None,
         generator: Generator | None = None,
         tracker: Tracker | None = None,
+        *,
+        show_details: bool = True,
     ) -> None:
         """
         Args:
@@ -138,12 +163,17 @@ class Pipeline:
             sources, analyzer, generator, tracker: Overrides used by tests. By default
                 they are built from the configuration and the API keys. Without Notion
                 keys, results stay in the logs and the output folder.
+            show_details: Log each offer's title, score and analysis. Turn it off where
+                logs are public (GitHub Actions on a public repo): only counts are logged,
+                and the details stay in Notion.
         """
         self.settings = settings
         self._sources = sources
         self._analyzer = analyzer
         self._generator = generator
         self._tracker = tracker
+        self._show_details = show_details
+        self._stop = threading.Event()  # set by a worker hitting a fatal error
 
     def run(self, *, dry_run: bool = False, limit: int | None = None) -> RunSummary:
         """Execute one pass.
@@ -154,6 +184,8 @@ class Pipeline:
 
         Raises:
             LLMFatalError: if Claude can't be used at all (bad key, no credit, unknown model).
+            SourceError: if every job source failed.
+            NotionError: if the Notion database can't be reached.
         """
         summary = RunSummary()
         start = time.perf_counter()
@@ -192,12 +224,9 @@ class Pipeline:
             elif selected:
                 self._build_llm_stages()
                 try:
-                    self._analyze_offers(selected, summary)
-                    self._generate_documents(summary)
+                    self._process_offers(selected, tracker, summary)
                 finally:
                     logger.info("Claude usage: %s", self._analyzer.usage.describe())
-                if tracker:
-                    self._record_in_notion(tracker, summary)
                 self._log_results(summary)
             else:
                 logger.info("No new offer since the last run")
@@ -248,6 +277,7 @@ class Pipeline:
             return []
 
         offers: dict[str, JobOffer] = {}
+        failures: list[str] = []
         for source in sources:
             try:
                 for offer in source.fetch(self.settings.config.search):
@@ -255,6 +285,11 @@ class Pipeline:
             except SourceError as exc:
                 logger.error("Source %s failed: %s", source.name, exc)
                 summary.record_error(str(exc))
+                failures.append(str(exc))
+        if failures and len(failures) == len(sources):
+            # Nothing could be fetched at all: fail the run so it shows up (red run and
+            # email on GitHub) instead of looking like a quiet day with no offers.
+            raise SourceError(f"Every job source failed. First error: {failures[0]}")
         return sorted(
             offers.values(),
             key=lambda o: o.published_at.timestamp() if o.published_at else 0.0,
@@ -287,85 +322,113 @@ class Pipeline:
         )
         return new
 
-    # ---------------------------------------------------------------- analyze
+    # ---------------------------------------------------------------- process
 
-    def _analyze_offers(self, offers: list[JobOffer], summary: RunSummary) -> None:
+    def _process_offers(
+        self, offers: list[JobOffer], tracker: Tracker | None, summary: RunSummary
+    ) -> None:
+        """Process offers in parallel; tally results in the main thread as they finish.
+
+        A fatal error (bad key, no credit) cancels the offers not started yet and is
+        re-raised. Offers already running finish, and their rows are saved.
+        """
         scoring = self.settings.config.scoring
+        workers = min(self.settings.config.llm.concurrency, len(offers))
         logger.info(
-            "Analyzing %d offers (match from %.1f, review from %.1f)",
+            "Processing %d offers, %d at a time (match from %.1f, review from %.1f)",
             len(offers),
+            workers,
             scoring.min_score,
             scoring.review_min_score,
         )
-        labels = {
-            ApplicationStatus.READY: "MATCH ",
-            ApplicationStatus.TO_REVIEW: "REVIEW",
-            ApplicationStatus.SKIPPED: "skip  ",
+        self._stop.clear()
+        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="offer")
+        futures: dict[Future[_Outcome], JobOffer] = {
+            pool.submit(self._process_one, offer, tracker): offer for offer in offers
         }
+        try:
+            for done, future in enumerate(as_completed(futures), 1):
+                self._tally(future.result(), summary, done, len(offers))
+        except LLMFatalError:
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+        pool.shutdown(wait=True)
 
-        for i, offer in enumerate(offers, 1):
-            try:
-                analysis = self._analyzer.analyze(offer)
-            except LLMFatalError:
-                raise
-            except LLMError as exc:
-                logger.error("Analysis failed for %s: %s", offer.uid, exc)
-                summary.record_error(f"{offer.uid}: {exc}")
-                continue
+    def _process_one(self, offer: JobOffer, tracker: Tracker | None) -> _Outcome:
+        """Analyze one offer, write its documents if it matches, save its Notion row.
 
-            status = decide_status(analysis, scoring)
-            summary.analyzed += 1
-            summary.matched += status is ApplicationStatus.READY
-            summary.to_review += status is ApplicationStatus.TO_REVIEW
-            summary.results.append(ScoredOffer(offer=offer, analysis=analysis, status=status))
-            logger.info(
-                "%3d/%d %s %4.1f/10 (%s confidence) | %s | %s",
-                i,
-                len(offers),
-                labels[status],
-                analysis.score,
-                analysis.confidence,
-                offer.title,
-                offer.company or "(company not disclosed)",
-            )
+        Runs in a worker thread. Returns what happened; only fatal errors are raised.
+        An offer whose analysis failed gets no row, so the next run retries it.
+        """
+        outcome = _Outcome(offer)
+        if self._stop.is_set():  # another worker hit a fatal error: don't start this one
+            return outcome
+        try:
+            analysis = self._analyzer.analyze(offer)
+        except LLMFatalError:
+            self._stop.set()
+            raise
+        except LLMError as exc:
+            outcome.errors.append(f"{offer.uid}: analysis failed: {exc}")
+            return outcome
 
-    # --------------------------------------------------------------- generate
+        status = decide_status(analysis, self.settings.config.scoring)
+        scored = outcome.scored = ScoredOffer(offer=offer, analysis=analysis, status=status)
 
-    def _generate_documents(self, summary: RunSummary) -> None:
-        matches = summary.with_status(ApplicationStatus.READY)
-        if matches:
-            logger.info("Writing tailored CV and cover letter for %d matches", len(matches))
-        for scored in matches:
+        if status is ApplicationStatus.READY:
             try:
                 scored.documents = self._generator.generate(scored)
             except LLMFatalError:
-                raise
+                self._stop.set()
+                raise  # nothing saved: the next run redoes this offer from the start
             except (LLMError, DocumentError) as exc:
-                logger.error("Documents failed for %s: %s", scored.offer.uid, exc)
-                summary.record_error(f"{scored.offer.uid}: {exc}")
                 scored.status = ApplicationStatus.ERROR
-                continue
-            summary.generated += 1
-            logger.info("Documents ready: %s", scored.documents.folder)
+                outcome.errors.append(f"{offer.uid}: documents failed: {exc}")
 
-    # ----------------------------------------------------------------- notion
-
-    def _record_in_notion(self, tracker: Tracker, summary: RunSummary) -> None:
-        """One row per analyzed offer. A failed row is logged; the documents stay on disk."""
-        logger.info("Saving %d offers to Notion", len(summary.results))
-        for scored in summary.results:
+        if tracker:
             try:
                 scored.notion_url = tracker.record(scored)
             except NotionError as exc:
-                logger.error("Notion failed for %s: %s", scored.offer.uid, exc)
-                summary.record_error(f"{scored.offer.uid}: {exc}")
-                continue
-            summary.in_notion += 1
+                outcome.errors.append(f"{offer.uid}: Notion failed: {exc}")
+        return outcome
+
+    def _tally(self, outcome: _Outcome, summary: RunSummary, done: int, total: int) -> None:
+        """Update the summary with one finished offer (main thread only)."""
+        for message in outcome.errors:
+            logger.error("%s", message)
+            summary.record_error(message)
+        scored = outcome.scored
+        if scored is None:
+            return
+
+        summary.analyzed += 1
+        summary.results.append(scored)
+        summary.matched += scored.status in (ApplicationStatus.READY, ApplicationStatus.ERROR)
+        summary.to_review += scored.status is ApplicationStatus.TO_REVIEW
+        summary.generated += scored.documents is not None
+        summary.in_notion += scored.notion_url is not None
+
+        if self._show_details:
+            a = scored.analysis
+            logger.info(
+                "%3d/%d %s %4.1f/10 (%s confidence) | %s | %s",
+                done,
+                total,
+                _LABELS[scored.status],
+                a.score,
+                a.confidence,
+                scored.offer.title,
+                scored.offer.company or "(company not disclosed)",
+            )
+        elif done % 10 == 0 or done == total:
+            logger.info("%d/%d offers processed", done, total)
 
     # ---------------------------------------------------------------- logging
 
-    @staticmethod
-    def _log_offers(offers: list[JobOffer]) -> None:
+    def _log_offers(self, offers: list[JobOffer]) -> None:
+        if not self._show_details:
+            logger.info("%d offers would be analyzed (details hidden)", len(offers))
+            return
         for i, offer in enumerate(offers, 1):
             published = offer.published_at.date().isoformat() if offer.published_at else "?"
             logger.info(
@@ -379,8 +442,9 @@ class Pipeline:
                 offer.url,
             )
 
-    @staticmethod
-    def _log_results(summary: RunSummary) -> None:
+    def _log_results(self, summary: RunSummary) -> None:
+        if not self._show_details:
+            return
         shown = summary.with_status(
             ApplicationStatus.READY, ApplicationStatus.ERROR, ApplicationStatus.TO_REVIEW
         )

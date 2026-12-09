@@ -69,7 +69,8 @@ class DocumentWriter:
             kept = [s for s in line.items if _normalize(s) in self._known_skills]
             dropped = [s for s in line.items if _normalize(s) not in self._known_skills]
             if dropped:
-                logger.warning("Dropped skills not found in the CV: %s", ", ".join(dropped))
+                logger.info("Dropped %d skills not found in the CV", len(dropped))
+                logger.debug("Dropped skills: %s", ", ".join(dropped))
             if kept:
                 cleaned.append(line.model_copy(update={"items": kept}))
         if not cleaned:

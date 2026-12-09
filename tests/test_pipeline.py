@@ -167,14 +167,19 @@ class FakeTracker:
         return f"https://notion.so/{scored.offer.source_id}"
 
 
-def run_with(write_config, offers, analyzer, generator=None, tracker=None, **kwargs):
-    settings = load_settings(write_config(), env_file=None)  # min 6, review from 5
+def run_with(write_config, offers, analyzer, generator=None, tracker=None, concurrency=1, **kwargs):
+    """Run the pipeline with fakes. One offer at a time by default, for a fixed order."""
+    from tests.conftest import VALID_CONFIG
+
+    data = {**VALID_CONFIG, "llm": {"concurrency": concurrency}}  # min 6, review from 5
+    settings = load_settings(write_config(data), env_file=None)
     pipeline = Pipeline(
         settings,
         sources=[FakeSource(offers)],
         analyzer=analyzer,
         generator=generator or FakeGenerator(),
         tracker=tracker,
+        show_details=kwargs.pop("show_details", True),
     )
     return pipeline.run(**kwargs)
 
@@ -228,7 +233,7 @@ def test_failed_analysis_is_recorded_and_others_continue(write_config):
     assert summary.analyzed == 1
     assert summary.matched == 1
     assert summary.errors == 1
-    assert "adzuna:A: timeout" in summary.error_messages[0]
+    assert summary.error_messages == ["adzuna:A: analysis failed: timeout"]
 
 
 @pytest.mark.parametrize("stage", ["analysis", "generation"])
@@ -407,3 +412,98 @@ def test_filter_settings_come_from_config(write_config):
         tracker=FakeTracker(),
     ).run()
     assert analyzer.analyzed == ["S"]
+
+
+# ------------------------------------------------------------ parallel & saving
+
+
+def test_offers_are_processed_in_parallel(write_config):
+    """With 4 workers, 4 slow offers all run at the same time."""
+    import threading
+    import time
+
+    running, peak, lock = 0, 0, threading.Lock()
+
+    class SlowAnalyzer(FakeAnalyzer):
+        def analyze(self, offer):
+            nonlocal running, peak
+            with lock:
+                running += 1
+                peak = max(peak, running)
+            time.sleep(0.2)
+            with lock:
+                running -= 1
+            return super().analyze(offer)
+
+    analyzer = SlowAnalyzer({k: 3.0 for k in "ABCD"})
+    summary = run_with(
+        write_config, [offer(k) for k in "ABCD"], analyzer, tracker=FakeTracker(), concurrency=4
+    )
+
+    assert peak == 4
+    assert summary.analyzed == 4
+    assert sorted(analyzer.analyzed) == ["A", "B", "C", "D"]
+
+
+def test_each_offer_is_saved_before_the_run_ends(write_config):
+    """An offer's row is written right after its own processing, not at the end of the run."""
+    tracker = FakeTracker()
+
+    class CheckingAnalyzer(FakeAnalyzer):
+        def analyze(self, offer):
+            if offer.source_id == "B":  # by now, A must already be in Notion
+                assert [r[0] for r in tracker.recorded] == ["A"]
+            return super().analyze(offer)
+
+    run_with(
+        write_config,
+        [offer("A", 2), offer("B", 1)],
+        CheckingAnalyzer({"A": 3, "B": 3}),
+        tracker=tracker,
+    )
+    assert [r[0] for r in tracker.recorded] == ["A", "B"]
+
+
+def test_fatal_error_keeps_offers_already_saved(write_config):
+    """Running out of credit mid-run: what was processed before stays in Notion."""
+    tracker = FakeTracker()
+    analyzer = FakeAnalyzer({"A": 7.0, "B": LLMFatalError("no credit"), "C": 7.0})
+    with pytest.raises(LLMFatalError):
+        run_with(
+            write_config, [offer("A", 3), offer("B", 2), offer("C", 1)], analyzer, tracker=tracker
+        )
+    assert [r[0] for r in tracker.recorded] == ["A"]
+    assert analyzer.analyzed == ["A", "B"]  # C was never started
+
+
+def test_hidden_details_log_only_counts(write_config, caplog):
+    analyzer = FakeAnalyzer({"A": 8.0})
+    with caplog.at_level("INFO"):
+        run_with(write_config, [offer("A")], analyzer, tracker=FakeTracker(), show_details=False)
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "Data Scientist A" not in text  # no title
+    assert "Parce que" not in text  # no reasoning
+    assert "1/1 offers processed" in text
+    assert "analyzed=1 matched=1" in text
+
+
+def test_hidden_details_in_dry_run(write_config, caplog):
+    with caplog.at_level("INFO"):
+        run_with(
+            write_config,
+            [offer("A")],
+            FakeAnalyzer({}),
+            tracker=FakeTracker(),
+            dry_run=True,
+            show_details=False,
+        )
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "example.com/A" not in text
+    assert "1 offers would be analyzed" in text
+
+
+def test_run_fails_when_every_source_fails(write_config):
+    settings = load_settings(write_config(), env_file=None)
+    pipeline = Pipeline(settings, sources=[FakeSource(error="Adzuna: authentication refused")])
+    with pytest.raises(SourceError, match="Every job source failed"):
+        pipeline.run(dry_run=True)

@@ -13,7 +13,8 @@ the remaining failures to the pipeline's errors and tracks token usage.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from functools import cache
 from typing import Any, TypeVar
 
@@ -38,8 +39,14 @@ class TokenUsage:
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def add(self, usage: Any) -> None:
+        """Add one call's usage. Thread-safe: offers are processed in parallel."""
+        with self._lock:
+            self._add(usage)
+
+    def _add(self, usage: Any) -> None:
         self.calls += 1
         self.input_tokens += getattr(usage, "input_tokens", 0) or 0
         self.output_tokens += getattr(usage, "output_tokens", 0) or 0

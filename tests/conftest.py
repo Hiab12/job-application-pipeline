@@ -25,6 +25,9 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for field_name in Secrets.model_fields:
         monkeypatch.delenv(field_name.upper(), raising=False)
     monkeypatch.delenv("JOBPIPELINE_CONFIG", raising=False)
+    # Tests must behave the same locally and in CI.
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
 
 
 @pytest.fixture

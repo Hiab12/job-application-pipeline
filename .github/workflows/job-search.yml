@@ -1,0 +1,88 @@
+# Runs the job search pipeline on a schedule, without any computer switched on.
+# Results go to Notion (rows + PDF documents). Logs show counts only, because the logs of
+# a public repository are public: offer titles and analyses never appear here.
+#
+# Needs these repository secrets (Settings > Secrets and variables > Actions):
+#   ADZUNA_APP_ID, ADZUNA_APP_KEY, ANTHROPIC_API_KEY, NOTION_TOKEN, NOTION_DATABASE_ID,
+#   MASTER_CV_YAML (the full content of data/master_cv.yaml)
+name: Job search
+
+on:
+  schedule:
+    # Every 4 hours from morning to evening, Paris time (cron runs in UTC):
+    # 6:23, 10:23, 14:23, 18:23 and 22:23 in winter, one hour later in summer.
+    - cron: "23 5,9,13,17,21 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: fetch and count offers, no Claude call, nothing saved"
+        type: boolean
+        default: false
+      limit:
+        description: "Maximum number of new offers to process (empty = all)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: job-search  # never two runs at once: they would process the same offers
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: python -m pip install .
+
+      - name: Check secrets
+        env:
+          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          MASTER_CV_YAML: ${{ secrets.MASTER_CV_YAML }}
+        run: |
+          missing=0
+          for name in ADZUNA_APP_ID ADZUNA_APP_KEY ANTHROPIC_API_KEY NOTION_TOKEN NOTION_DATABASE_ID MASTER_CV_YAML; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing repository secret: $name"
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - name: Write the master CV from its secret
+        env:
+          MASTER_CV_YAML: ${{ secrets.MASTER_CV_YAML }}
+        run: |
+          printf '%s\n' "$MASTER_CV_YAML" > data/master_cv.yaml
+          python -m jobpipeline --check-cv > /dev/null
+
+      - name: Run the pipeline
+        env:
+          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          args=(--hide-details)
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          if [ -n "$LIMIT" ]; then args+=(--limit "$LIMIT"); fi
+          python -m jobpipeline "${args[@]}"

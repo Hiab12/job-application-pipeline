@@ -40,7 +40,7 @@ longer open to individual use. The implementation remains in the Git history.
 | 8 | Deduplication | ✅ |
 | 9 | Pipeline orchestration (error isolation, run summary) | ✅ |
 | 10 | Tests and CI (GitHub Actions, 3 Python versions + Windows) | ✅ |
-| 11 | Scheduled runs on GitHub Actions | ⏳ |
+| 11 | Scheduled runs on GitHub Actions (every 4 hours, private logs) | ✅ |
 
 ## Quick start
 
@@ -134,6 +134,44 @@ Claude writes the *content*; the code keeps control of the *facts*:
 - The gaps found during analysis are passed to the writer as "never claim these".
 - Layout is fixed in code (`documents/`), so every CV has the same style.
 
+## Scheduled runs (GitHub Actions)
+
+`.github/workflows/job-search.yml` runs the pipeline five times a day (about 6:20, 10:20,
+14:20, 18:20 and 22:20, Paris time), with no computer switched on. It can also be started by
+hand from the **Actions** tab (**Job search** > **Run workflow**), with optional *dry run* and
+*limit* options.
+
+**Setup, once:** in the repository, open **Settings > Secrets and variables > Actions** and
+add six repository secrets:
+
+| Secret | Value |
+|---|---|
+| `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` | Adzuna keys |
+| `ANTHROPIC_API_KEY` | Claude API key |
+| `NOTION_TOKEN`, `NOTION_DATABASE_ID` | Notion integration and database |
+| `MASTER_CV_YAML` | The full content of `data/master_cv.yaml` |
+
+**How it is built:**
+
+- **Secrets never touch the code.** Keys are injected as environment variables; the CV is
+  rebuilt from its secret into the runner's temporary disk, validated, and deleted with the
+  machine at the end of the run.
+- **Private logs on a public repository.** Anyone can read the logs of a public repo, so on
+  GitHub Actions the pipeline logs only counts (`fetched`, `new`, `matched`...), never offer
+  titles, scores or analyses. Those live in Notion. A counts table is also shown on each run's
+  page.
+- **Saved as you go.** Each offer goes through analysis, documents and Notion on its own, so
+  an interrupted run keeps every offer already processed.
+- **Parallel.** Offers are processed 4 at a time (`llm.concurrency`), so a run with 50 new
+  offers takes about a minute and a half instead of six.
+- **Failures are visible.** If Claude can't be used (key expired, no credit), or if every job
+  source fails, the run fails and GitHub sends an email. A single failed offer only counts as
+  an error and is retried on the next run when possible.
+- **No overlap.** Two runs never process the same offers at once (`concurrency: job-search`).
+
+GitHub pauses scheduled workflows of public repositories after 60 days without a commit, and
+sends an email; one click in the Actions tab re-enables it.
+
 ## Notion tracker
 
 Every analyzed offer becomes a row in a Notion database, with its score, confidence, key
@@ -222,7 +260,7 @@ src/jobpipeline/
     ├── base.py            # JobSource interface + shared per-keyword loop
     └── adzuna.py          # Adzuna API (pagination, HTML cleanup)
 tests/                # pytest suite, external APIs simulated with httpx.MockTransport
-.github/workflows/    # ci.yml: lint + tests on every push
+.github/workflows/    # ci.yml: lint + tests on every push; job-search.yml: scheduled runs
 ```
 
 ## Development
