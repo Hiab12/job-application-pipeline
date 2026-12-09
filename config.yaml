@@ -9,8 +9,38 @@ search:
   location: "Paris"         # free-text location, used by Adzuna
   #departement: "75"         # France Travail department filter (null = all of France)
   distance_km: 30
-  max_age_days: 3           # must be one of 1, 3, 7, 14, 31 (France Travail constraint)
+  max_age_days: 3           # only offers published in the last N days
   max_results_per_query: 50    # per keyword and per source (max 150)
+
+filters:                    # free, applied before any Claude call
+  permanent_only: true      # drop offers marked as non-CDI (unknown contract type: kept)
+  exclude_title_words:      # case and accents ignored, whole words only
+    # not a CDI
+    - stage
+    - stagiaire
+    - intern
+    - internship
+    - alternance
+    - alternant
+    - apprenti
+    - apprentie
+    - apprentissage
+    - freelance
+    - cdd
+    - interim
+    - these
+    - doctorat
+    - phd
+    - post-doc
+    - postdoc
+    # far too senior for a first position
+    - senior
+    - lead
+    - principal
+    - head of
+    - director
+    - directeur
+    - directrice
 
 scoring:
   min_score: 6              # offers scoring below this (out of 10) are skipped

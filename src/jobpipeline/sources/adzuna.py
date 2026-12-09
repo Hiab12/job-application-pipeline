@@ -145,6 +145,7 @@ def parse_offer(raw: dict[str, Any]) -> JobOffer:
         description=clean_text(raw.get("description")),
         published_at=_parse_datetime(raw.get("created")),
         contract_type=_contract_label(raw.get("contract_type"), raw.get("contract_time")),
+        is_permanent={"permanent": True, "contract": False}.get(raw.get("contract_type")),
         salary=_salary_label(raw),
     )
 

@@ -57,6 +57,24 @@ class SearchConfig(_StrictModel):
         return cleaned
 
 
+DEFAULT_EXCLUDED_WORDS = [
+    # not a CDI
+    "stage", "stagiaire", "intern", "internship", "alternance", "alternant", "apprenti",
+    "apprentie", "apprentissage", "freelance", "cdd", "interim", "these", "doctorat",
+    "phd", "post-doc", "postdoc",
+    # far too senior for a first position
+    "senior", "lead", "principal", "head of", "director", "directeur", "directrice",
+]  # fmt: skip
+
+
+class FiltersConfig(_StrictModel):
+    # Offers whose title contains one of these words are dropped before Claude (free).
+    # Case and accents are ignored; matching is on whole words.
+    exclude_title_words: list[str] = Field(default_factory=lambda: list(DEFAULT_EXCLUDED_WORDS))
+    # Drop offers the source marks as not permanent (unknown contract: kept).
+    permanent_only: bool = True
+
+
 class ScoringConfig(_StrictModel):
     min_score: float = Field(default=6, ge=0, le=10)
     # Offers between review_min_score and min_score, on a partial description, are kept
@@ -116,6 +134,7 @@ class AppConfig(_StrictModel):
     """Everything in config.yaml."""
 
     search: SearchConfig
+    filters: FiltersConfig = FiltersConfig()
     scoring: ScoringConfig = ScoringConfig()
     documents: DocumentsConfig = DocumentsConfig()
     llm: LLMConfig = LLMConfig()

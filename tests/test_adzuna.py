@@ -87,6 +87,13 @@ def test_parse_offer_maps_and_cleans_fields():
     assert offer.published_at is not None and offer.published_at.day == 4
 
 
+@pytest.mark.parametrize(
+    "contract_type, expected", [("permanent", True), ("contract", False), (None, None)]
+)
+def test_parse_offer_reads_whether_the_contract_is_permanent(contract_type, expected):
+    assert parse_offer(raw_offer(contract_type=contract_type)).is_permanent is expected
+
+
 def test_predicted_salary_is_ignored():
     assert parse_offer(raw_offer(salary_is_predicted="1")).salary is None
 

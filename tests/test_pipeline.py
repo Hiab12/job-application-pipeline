@@ -373,3 +373,37 @@ def test_nothing_new_means_no_claude_call(write_config, caplog):
         run_with(write_config, [offer("A")], analyzer, tracker=tracker)
     assert analyzer.analyzed == []
     assert any("No new offer" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------- pre-filter
+
+
+def test_filtered_offers_never_reach_claude_or_notion(write_config):
+    internship = offer("S", 3).model_copy(update={"title": "Stage Data Scientist"})
+    fixed_term = offer("C", 2).model_copy(update={"is_permanent": False})
+    analyzer = FakeAnalyzer({"A": 7.0})
+    tracker = FakeTracker()
+    summary = run_with(
+        write_config, [internship, fixed_term, offer("A", 1)], analyzer, tracker=tracker
+    )
+
+    assert analyzer.analyzed == ["A"]
+    assert [r[0] for r in tracker.recorded] == ["A"]
+    assert (summary.fetched, summary.filtered_out, summary.new) == (3, 2, 1)
+
+
+def test_filter_settings_come_from_config(write_config):
+    from tests.conftest import VALID_CONFIG
+
+    data = {**VALID_CONFIG, "filters": {"exclude_title_words": [], "permanent_only": False}}
+    settings = load_settings(write_config(data), env_file=None)
+    internship = offer("S").model_copy(update={"title": "Stage Data Scientist"})
+    analyzer = FakeAnalyzer({"S": 2.0})
+    Pipeline(
+        settings,
+        sources=[FakeSource([internship])],
+        analyzer=analyzer,
+        generator=FakeGenerator(),
+        tracker=FakeTracker(),
+    ).run()
+    assert analyzer.analyzed == ["S"]

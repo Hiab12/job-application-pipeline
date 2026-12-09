@@ -148,6 +148,21 @@ At the start of each run, the pipeline checks the database's columns, so a Notio
 stops the run before any paid Claude call. The client targets Notion API version
 `2026-03-11` (databases with data sources, direct file uploads).
 
+## Pre-filter
+
+Before any paid call, a free filter drops offers that obviously don't fit, configured in
+the `filters` section of `config.yaml`:
+
+- **Title words**: internships, apprenticeships, freelance, fixed-term, PhD and senior/lead
+  roles (`stage`, `alternance`, `freelance`, `cdd`, `senior`, `lead`...). Matching ignores
+  case and accents and works on whole words, so `intern` doesn't match `international`.
+- **Contract type**: with `permanent_only: true`, offers the source marks as fixed-term are
+  dropped. Offers that don't state their contract are kept and judged by Claude.
+
+On a real batch of 115 Paris offers, it removed 63 before Claude, more than half the cost.
+The filter is deliberately cautious: a wrongly excluded offer is never seen, while a wrongly
+kept one only costs a cheap analysis.
+
 ## Deduplication
 
 Each run only pays for offers it has never seen. Before any Claude call, the pipeline reads
@@ -186,6 +201,7 @@ src/jobpipeline/
 ├── cv.py             # master CV schema, validation and text rendering
 ├── documents/        # PDF (ReportLab) and Word rendering, one-page fit, file naming
 ├── errors.py         # exception hierarchy
+├── filters.py        # free pre-filter: title words and contract type
 ├── http.py           # shared HTTP client + retry policy (429, 5xx, network errors)
 ├── llm/
 │   ├── client.py     # Claude API wrapper: structured output, error mapping, token usage

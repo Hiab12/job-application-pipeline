@@ -117,6 +117,7 @@ class JobOffer(BaseModel):
     description: str = ""
     published_at: datetime | None = None
     contract_type: str | None = None
+    is_permanent: bool | None = None  # True = CDI, False = fixed-term, None = not stated
     salary: str | None = None
 
     @property

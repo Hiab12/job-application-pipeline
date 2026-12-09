@@ -31,6 +31,7 @@ from jobpipeline.errors import (
     NotionError,
     SourceError,
 )
+from jobpipeline.filters import OfferFilter
 from jobpipeline.http import build_http_client
 from jobpipeline.llm import ClaudeClient, DocumentWriter, OfferAnalyzer, TokenUsage
 from jobpipeline.models import (
@@ -71,6 +72,7 @@ class RunSummary:
     """Counters and results reported at the end of every run."""
 
     fetched: int = 0
+    filtered_out: int = 0
     already_seen: int = 0
     new: int = 0
     analyzed: int = 0
@@ -92,10 +94,11 @@ class RunSummary:
 
     def log(self) -> None:
         logger.info(
-            "Run finished in %.1fs | fetched=%d already_seen=%d new=%d analyzed=%d matched=%d "
-            "to_review=%d generated=%d in_notion=%d errors=%d",
+            "Run finished in %.1fs | fetched=%d filtered_out=%d already_seen=%d new=%d "
+            "analyzed=%d matched=%d to_review=%d generated=%d in_notion=%d errors=%d",
             self.duration_s,
             self.fetched,
+            self.filtered_out,
             self.already_seen,
             self.new,
             self.analyzed,
@@ -170,8 +173,12 @@ class Pipeline:
             sources = (
                 self._sources if self._sources is not None else build_sources(self.settings, http)
             )
-            offers = self._fetch_offers(sources, summary)
-            summary.fetched = len(offers)
+            fetched = self._fetch_offers(sources, summary)
+            summary.fetched = len(fetched)
+
+            filtered = OfferFilter(self.settings.config.filters).apply(fetched)
+            summary.filtered_out = len(filtered.excluded)
+            offers = filtered.kept
 
             # Notion is the memory of past runs. Connecting first also means a Notion
             # problem stops the run before any Claude cost. Read-only in a dry run.
