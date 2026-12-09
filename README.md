@@ -171,4 +171,4 @@ docs/             # detailed documentation
 ## Author
 
 **Hiba El Harrab**, engineer (Polytech Nancy and Mines Rabat), looking for a permanent
-machine learning role in France. [LinkedIn](https://www.linkedin.com/in/hiba-el-harrab)
+machine learning role in France. [LinkedIn](https://www.linkedin.com/in/hiba-el-harrab-58187b216/)
